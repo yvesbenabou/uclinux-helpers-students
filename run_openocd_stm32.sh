@@ -35,7 +35,6 @@ STM32_OUT=""
 BOARD_NAME="stm32f429disc1"
 LOG_FILE=""
 VERIFY=0
-RESET_ENV=0
 MODE=""
 
 config_value() {
@@ -123,7 +122,7 @@ Utilisation :
 
 Modes :
   probe   Tester la connexion OpenOCD sans écrire la Flash.
-  flash   Écrire les images Buildroot puis redémarrer la carte.
+  flash   Réinitialiser l'environnement U-Boot, écrire les images puis redémarrer.
 
 Options :
   --root CHEMIN       Racine de travail, défaut : $UCLINUX_ROOT ou $HOME/uclinux
@@ -132,7 +131,6 @@ Options :
                       Autre valeur courante : stm32f429discovery
   --log CHEMIN        Journal OpenOCD
   --verify            Vérifier les images après écriture, mode flash seulement
-  --reset-env         Effacer volontairement l'environnement U-Boot persistant
   -h, --help          Afficher cette aide
 
 Console série Linux sur USART1 à 115200 bauds :
@@ -186,10 +184,6 @@ while (($#)); do
             VERIFY=1
             shift
             ;;
-        --reset-env)
-            RESET_ENV=1
-            shift
-            ;;
         -h|--help)
             usage
             exit 0
@@ -202,9 +196,6 @@ done
 
 if ((VERIFY)) && [[ "$MODE" != "flash" ]]; then
     die "--verify s'utilise uniquement avec le mode flash"
-fi
-if ((RESET_ENV)) && [[ "$MODE" != "flash" ]]; then
-    die "--reset-env s'utilise uniquement avec le mode flash"
 fi
 
 WORK_ROOT="$(uclinux_realpath "$WORK_ROOT")"
@@ -287,12 +278,9 @@ else
         -c "reset init"
         -c "flash probe 0"
         -c "flash info 0"
-        -c "flash erase_sector 0 0 4"
+        # Include sector 5 so saved settings cannot override this branch's defaults.
+        -c "flash erase_sector 0 0 5"
     )
-
-    if ((RESET_ENV)); then
-        OPENOCD_CMD+=( -c "flash erase_sector 0 5 5" )
-    fi
 
     # Erase the image area once, then write all images without per-file erase.
     # This remains correct when two images share a physical erase sector.
@@ -321,7 +309,7 @@ if [[ "$MODE" == "probe" ]]; then
     info "Test OpenOCD de la carte STM32 depuis $STM32_OUT ; aucune écriture Flash."
 else
     info "Flashage de l'image STM32 depuis $STM32_OUT"
-    info "Plan Flash : U-Boot=$STM32_UBOOT_ADDR, env=$STM32_UBOOT_ENV_ADDR (préservé=$((1 - RESET_ENV))), uImage=$STM32_UIMAGE_ADDR, DTB=$DTB_ADDR"
+    info "Plan Flash : U-Boot=$STM32_UBOOT_ADDR, env=$STM32_UBOOT_ENV_ADDR (réinitialisé), uImage=$STM32_UIMAGE_ADDR, DTB=$DTB_ADDR"
 fi
 info "Configuration OpenOCD : board/$BOARD_NAME.cfg"
 info "Journal OpenOCD : $LOG_FILE"
