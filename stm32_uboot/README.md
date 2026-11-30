@@ -12,9 +12,10 @@ payload, linked for `0x08040040`, follows immediately.
 | `0x08180000-...` | ROMFS root filesystem |
 | `0x081fb000-0x081fffff` | Linux DTB, maximum 20 KiB |
 
-`run_openocd_stm32.sh flash` preserves the environment sector. Pass
-`--reset-env` to erase it deliberately. At the U-Boot prompt, changes become
-persistent only after `saveenv`:
+`run_openocd_stm32.sh flash` also erases the environment sector, so each flash
+starts with the defaults compiled for the current branch. At the U-Boot prompt,
+changes become persistent only after `saveenv`: they survive resets and power
+cycles, but not the next flash.
 
 ```text
 setenv student_name Alice
