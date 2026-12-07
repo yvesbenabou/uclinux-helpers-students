@@ -79,3 +79,16 @@ They do not download or build packages and do not touch existing outputs.
 A branch reset drops Buildroot's remembered external package tree unless
 `BR2_EXTERNAL` is supplied explicitly. On an unchanged branch, its remembered
 external tree and package selections remain available.
+
+## STM32 kernel change: preserve contiguous RAM
+
+**This ROMFS branch sets `CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0`.** It favors
+reusable contiguous process allocations over reclaiming their unused tails.
+On the no-MMU STM32, several MiB free do not guarantee that another program
+can start: it can still need one physically contiguous 512 KiB block.
+
+Hardware tests passed with `0` on all eight tested ROMFS variants. The observed
+tradeoff was 416-636 KiB less free RAM during the initial diagnostic snapshot,
+not a fixed reservation or a memory leak. QEMU's MMU configuration is unchanged.
+
+[Why this setting, hardware evidence, limits, and how to update an existing build](docs/nommu-memory.md).
