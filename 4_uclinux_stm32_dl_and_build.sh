@@ -112,6 +112,7 @@ uclinux_step_build_stm32() {
     readelf -h "$VMLINUX" | grep -E 'Class:|Data:|Machine:|Entry point address:'
     grep -qx '# CONFIG_MMU is not set' "$KERNEL_CONFIG" || die "le noyau STM32 semble avoir CONFIG_MMU actif."
     grep -qx 'CONFIG_XIP_KERNEL=y' "$KERNEL_CONFIG" || die "CONFIG_XIP_KERNEL n'est pas actif."
+    grep -qx 'CONFIG_NOMMU_INITIAL_TRIM_EXCESS=0' "$KERNEL_CONFIG" || die "CONFIG_NOMMU_INITIAL_TRIM_EXCESS doit valoir 0 ; voir docs/nommu-memory.md pour reconfigurer le noyau."
     [[ "$(br_config_value "$KERNEL_CONFIG" CONFIG_XIP_PHYS_ADDR)" == "$STM32_XIP_ADDR" ]] \
         || die "le noyau XIP n'est pas lié à $STM32_XIP_ADDR."
     grep -qx '# CONFIG_BLK_DEV_INITRD is not set' "$KERNEL_CONFIG" || die "CONFIG_BLK_DEV_INITRD est encore actif."
