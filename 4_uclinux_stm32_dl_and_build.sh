@@ -177,8 +177,10 @@ uclinux_step_build_stm32() {
     check_file_nonempty "$STM32_OUT/target/bin/busybox"
     ok "BusyBox installé dans le rootfs préparé"
     RAMFS_BYTES="$(ramfs_payload_bytes "$STM32_OUT/target")"
-    printf 'Pages de données ramfs évitées : %d octets (%d Kio, %.2f Mio), hors métadonnées inode/dentry.\n' \
-        "$RAMFS_BYTES" "$((RAMFS_BYTES / 1024))" "$(awk -v bytes="$RAMFS_BYTES" 'BEGIN { printf "%.2f", bytes / 1048576 }')"
+    RAMFS_CENTIMIB=$(((RAMFS_BYTES * 100 + 524288) / 1048576))
+    printf 'Pages de données ramfs évitées : %d octets (%d Kio, %d,%02d Mio), hors métadonnées inode/dentry.\n' \
+        "$RAMFS_BYTES" "$((RAMFS_BYTES / 1024))" \
+        "$((RAMFS_CENTIMIB / 100))" "$((RAMFS_CENTIMIB % 100))"
 
     TARGET_GCC="$(find "$STM32_OUT/host/bin" -maxdepth 1 \( -type f -o -type l \) -name '*-gcc' | sort | head -n1)"
     [[ -n "$TARGET_GCC" ]] || die "compilateur croisé introuvable dans $STM32_OUT/host/bin."
