@@ -61,8 +61,9 @@ within the same branch do not trigger a reset; this mechanism does not track
 same-branch changes to kernel patches or configuration fragments.
 
 On driver-course branches, `driver.sh build` calls the same preparation
-function before applying the selected lab profile. Inspection commands never
-reset the output. Driver sources remain in the separate student repository.
+function before selecting the requested BR2_EXTERNAL driver packages. Inspection
+commands never reset the output. Driver sources remain in the separate student
+repository.
 
 Older helpers cloned Linux into `~/uclinux/linux-<version>` and wrote a
 `LINUX_OVERRIDE_SRCDIR` assignment in each output's `local.mk`. Such an override
@@ -97,3 +98,9 @@ tradeoff was 416-636 KiB less free RAM during the initial diagnostic snapshot,
 not a fixed reservation or a memory leak. QEMU's MMU configuration is unchanged.
 
 [Why this setting, hardware evidence, limits, and how to update an existing build](docs/nommu-memory.md).
+
+## Driver package workflow
+
+`driver.sh` now selects multiple packages from a `BR2_EXTERNAL` tree with
+`--drivers`, an explicit `--method` and `--mode`. See
+[the package workflow and migration guide](docs/driver-packages.md).
