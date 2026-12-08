@@ -104,3 +104,5 @@ not a fixed reservation or a memory leak. QEMU's MMU configuration is unchanged.
 `driver.sh` now selects multiple packages from a `BR2_EXTERNAL` tree with
 `--drivers`, an explicit `--method` and `--mode`. See
 [the package workflow and migration guide](docs/driver-packages.md).
+
+For the framebuffer, see [how both display drivers share the DT parameters](docs/framebuffer-dt.md).

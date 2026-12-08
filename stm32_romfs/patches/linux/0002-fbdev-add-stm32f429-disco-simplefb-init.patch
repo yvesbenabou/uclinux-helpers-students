@@ -34,7 +34,7 @@ new file mode 100644
 index 000000000..e846c267d
 --- /dev/null
 +++ b/drivers/video/fbdev/stm32f429-disco-simplefb.c
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,483 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Minimal LTDC/ILI9341 setup for the STM32F429I-DISC1 simple framebuffer. */
 +
@@ -42,6 +42,7 @@ index 000000000..e846c267d
 +#include <linux/delay.h>
 +#include <linux/gpio/consumer.h>
 +#include <linux/io.h>
++#include <linux/ioport.h>
 +#include <linux/module.h>
 +#include <linux/of.h>
 +#include <linux/of_address.h>
@@ -49,12 +50,7 @@ index 000000000..e846c267d
 +#include <linux/pinctrl/consumer.h>
 +#include <linux/reset.h>
 +#include <linux/spi/spi.h>
-+
-+#define FB_PHYS                 0x907d8000
-+#define FB_WIDTH                240
-+#define FB_HEIGHT               320
-+#define FB_STRIDE               (FB_WIDTH * 2) // 16 bits per pixel
-+#define FB_SIZE                 (FB_STRIDE * FB_HEIGHT)
++#include <linux/string.h>
 +
 +#define LTDC_SSCR               0x008
 +#define LTDC_BPCR               0x00c
@@ -89,7 +85,66 @@ index 000000000..e846c267d
 +	struct pinctrl *pinctrl;
 +	struct gpio_desc *dc_gpio;
 +	struct gpio_desc *panel_reset;
++	struct resource memory;
++	u32 width, height, stride;
 +};
++
++/* Both drivers read the same framebuffer node; no private DT property needed. */
++static int stm32f429_fb_parse_dt(struct device *dev, struct stm32f429_fb *fb,
++			       struct device_node **display)
++{
++	struct device_node *node, *framebuffer = NULL;
++	const char *format;
++	int ret = -EINVAL;
++
++	*display = NULL;
++	for_each_compatible_node(node, NULL, "simple-framebuffer") {
++		if (!of_device_is_available(node))
++			continue;
++		if (framebuffer) {
++			of_node_put(node);
++			of_node_put(framebuffer);
++			return dev_err_probe(dev, -EINVAL,
++					     "Multiple active simple-framebuffer nodes\n");
++		}
++		framebuffer = of_node_get(node);
++	}
++	if (!framebuffer)
++		return dev_err_probe(dev, -ENODEV,
++				     "No active simple-framebuffer node\n");
++
++	if (of_address_to_resource(framebuffer, 0, &fb->memory) ||
++	    of_property_read_u32(framebuffer, "width", &fb->width) ||
++	    of_property_read_u32(framebuffer, "height", &fb->height) ||
++	    of_property_read_u32(framebuffer, "stride", &fb->stride) ||
++	    of_property_read_string(framebuffer, "format", &format)) {
++		dev_err(dev, "Missing or invalid framebuffer reg/width/height/stride/format\n");
++		goto out;
++	}
++	/* Panel hardware limits, not the selected framebuffer geometry. */
++	if (strcmp(format, "r5g6b5") || !fb->width || fb->width > 240 ||
++	    !fb->height || fb->height > 320 || fb->stride < fb->width * 2 ||
++	    fb->stride > 0x1fff || (fb->stride & 1) ||
++	    (fb->memory.start & 3) ||
++	    fb->memory.end < fb->memory.start ||
++	    (u64)fb->stride * fb->height > resource_size(&fb->memory)) {
++		dev_err(dev, "Invalid RGB565 geometry, stride or framebuffer memory\n");
++		goto out;
++	}
++
++	*display = of_parse_phandle(framebuffer, "display", 0);
++	if (!*display || !of_device_is_available(*display) ||
++	    !of_device_is_compatible(*display, "st,stm32-ltdc")) {
++		dev_err(dev, "Framebuffer display must reference an enabled STM32 LTDC\n");
++		of_node_put(*display);
++		*display = NULL;
++		goto out;
++	}
++	ret = 0;
++out:
++	of_node_put(framebuffer);
++	return ret;
++}
 +
 +static int ili9341_command(struct spi_device *spi, struct gpio_desc *dc,
 +			   u8 command, const u8 *data, size_t count)
@@ -121,7 +176,8 @@ index 000000000..e846c267d
 +	ili9341_command((_spi), (_dc), (_cmd), data, ARRAY_SIZE(data));         \
 +})
 +
-+static int ili9341_init(struct spi_device *spi, struct gpio_desc *dc)
++static int ili9341_init(struct spi_device *spi, struct gpio_desc *dc,
++			u32 width, u32 height)
 +{
 +	int ret;
 +
@@ -193,12 +249,13 @@ index 000000000..e846c267d
 +	ret = ILI_CMD(spi, dc, 0xb6, 0x0a, 0xa7, 0x27, 0x04);
 +	if (ret)
 +		return ret;
-+	/* Column Address Set (CASET, 2Ah): start=0, end=239; only defined high-byte bits count. */
-+	ret = ILI_CMD(spi, dc, 0x2a, 0x00, 0x00, 0x0e, 0xef);
++	/* CASET/PASET: address windows come from the DT framebuffer geometry. */
++	ret = ILI_CMD(spi, dc, 0x2a, 0x00, 0x00,
++		      (width - 1) >> 8, (width - 1) & 0xff);
 +	if (ret)
 +		return ret;
-+	/* Page Address Set (PASET, 2Bh): page start=0, end=319; reserved high-byte bits are ignored. */
-+	ret = ILI_CMD(spi, dc, 0x2b, 0x00, 0x00, 0x13, 0x3f);
++	ret = ILI_CMD(spi, dc, 0x2b, 0x00, 0x00,
++		      (height - 1) >> 8, (height - 1) & 0xff);
 +	if (ret)
 +		return ret;
 +	/* Interface Control (F6h): RGB display/RAM path, 16-bit, wrap excess writes. */
@@ -249,21 +306,19 @@ index 000000000..e846c267d
 +}
 +
 +static int stm32f429_ltdc_init(struct spi_device *spi,
-+			       struct stm32f429_fb *fb)
++			       struct stm32f429_fb *fb,
++			       struct device_node *node)
 +{
-+	struct device_node *node;
++	/* This board's panel timing stays fixed; active dimensions come from DT. */
++	const u32 hstart = 30, vstart = 4;
++	u32 hend = hstart + fb->width - 1;
++	u32 vend = vstart + fb->height - 1;
 +	void __iomem *screen;
 +	int ret;
 +
-+	node = of_find_compatible_node(NULL, NULL, "st,stm32-ltdc");
-+	if (!node)
-+		return -ENODEV;
-+
 +	fb->ltdc_pdev = of_find_device_by_node(node);
-+	if (!fb->ltdc_pdev) {
-+		of_node_put(node);
++	if (!fb->ltdc_pdev)
 +		return -EPROBE_DEFER;
-+	}
 +
 +	fb->pinctrl = pinctrl_get_select_default(&fb->ltdc_pdev->dev);
 +	if (IS_ERR(fb->pinctrl)) {
@@ -296,17 +351,18 @@ index 000000000..e846c267d
 +	}
 +
 +	fb->ltdc = of_iomap(node, 0);
-+	of_node_put(node);
 +	if (!fb->ltdc) {
 +		ret = -ENOMEM;
 +		goto err_put_reset;
 +	}
 +
-+	screen = ioremap_wc(FB_PHYS, FB_SIZE);
-+	if (screen) {
-+		memset_io(screen, 0, FB_SIZE);
-+		iounmap(screen);
++	screen = ioremap_wc(fb->memory.start, fb->stride * fb->height);
++	if (!screen) {
++		ret = -ENOMEM;
++		goto err_unmap_ltdc;
 +	}
++	memset_io(screen, 0, fb->stride * fb->height);
++	iounmap(screen);
 +
 +	/* ILI9341 mode: 6.1 MHz, 240x320, h 10/10/20, v 4/2/2. */
 +	/* Global Control (GCR): LTDCEN=0 disables the controller for setup. */
@@ -317,17 +373,15 @@ index 000000000..e846c267d
 +	ltdc_write(fb, LTDC_SSCR, (9 << 16) | 1);
 +	/* Back Porch Configuration (BPCR): accumulated back porch AHBP=29, AVBP=3. */
 +	ltdc_write(fb, LTDC_BPCR, (29 << 16) | 3);
-+	/* Active Width Configuration (AWCR): active area ends at accumulated X=269 and Y=323. */
-+	ltdc_write(fb, LTDC_AWCR, (269 << 16) | 323);
-+	/* Total Width Configuration (TWCR): total scan=280 clocks x 328 lines, encoded minus one. */
-+	ltdc_write(fb, LTDC_TWCR, (279 << 16) | 327);
++	/* Active area and total scan derive from DT width/height and fixed porches. */
++	ltdc_write(fb, LTDC_AWCR, (hend << 16) | vend);
++	ltdc_write(fb, LTDC_TWCR, ((hend + 10) << 16) | (vend + 4));
 +	/* Background Color Configuration (BCCR): background RGB color is black. */
 +	ltdc_write(fb, LTDC_BCCR, 0);
 +
-+	/* Layer 1 Horizontal Window Position (L1WHPCR): occupies horizontal positions 30 through 269. */
-+	ltdc_write(fb, LTDC_L1WHPCR, (269 << 16) | 30);
-+	/* Layer 1 Vertical Window Position (L1WVPCR): occupies vertical positions 4 through 323. */
-+	ltdc_write(fb, LTDC_L1WVPCR, (323 << 16) | 4);
++	/* Layer 1 window follows the same active dimensions. */
++	ltdc_write(fb, LTDC_L1WHPCR, (hend << 16) | hstart);
++	ltdc_write(fb, LTDC_L1WVPCR, (vend << 16) | vstart);
 +	/* Layer 1 Pixel Format (L1PFCR): pixel-format code 2 selects RGB565 (16 bits/pixel). */
 +	ltdc_write(fb, LTDC_L1PFCR, LTDC_PF_RGB565);
 +	/* Layer 1 Constant Alpha (L1CACR): CONSTA=255 makes layer 1 fully opaque. */
@@ -337,11 +391,10 @@ index 000000000..e846c267d
 +	/* Layer 1 Blending Factors (L1BFCR): BF1=constant alpha, BF2=1-constant alpha. */
 +	ltdc_write(fb, LTDC_L1BFCR, LTDC_BLEND_CONST_ALPHA);
 +	/* Layer 1 Framebuffer Address (L1CFBAR): fetches pixels from the reserved framebuffer. */
-+	ltdc_write(fb, LTDC_L1CFBAR, FB_PHYS);
-+	/* Layer 1 Framebuffer Length (L1CFBLR): pitch=480 bytes; line length=480+3 as required by LTDC. */
-+	ltdc_write(fb, LTDC_L1CFBLR, (FB_STRIDE << 16) | (FB_WIDTH * 2 + 3));
-+	/* Layer 1 Framebuffer Line Number (L1CFBLNR): framebuffer contains 320 lines. */
-+	ltdc_write(fb, LTDC_L1CFBLNR, FB_HEIGHT);
++	ltdc_write(fb, LTDC_L1CFBAR, fb->memory.start);
++	/* DT stride is the pitch; LTDC encodes active line length with a +3 bias. */
++	ltdc_write(fb, LTDC_L1CFBLR, (fb->stride << 16) | (fb->width * 2 + 3));
++	ltdc_write(fb, LTDC_L1CFBLNR, fb->height);
 +	/* Layer 1 Control (L1CR): LEN=1 enables layer 1 scanout. */
 +	ltdc_write(fb, LTDC_L1CR, LTDC_L1CR_ENABLE);
 +	/* Shadow Reload Control (SRCR): IMR=1 immediately copies shadow settings into active registers. */
@@ -353,6 +406,8 @@ index 000000000..e846c267d
 +
 +	return 0;
 +
++err_unmap_ltdc:
++	iounmap(fb->ltdc);
 +err_put_reset:
 +	reset_control_put(fb->reset);
 +err_disable_clk:
@@ -362,7 +417,6 @@ index 000000000..e846c267d
 +err_put_pinctrl:
 +	pinctrl_put(fb->pinctrl);
 +err_put_device:
-+	of_node_put(node);
 +	put_device(&fb->ltdc_pdev->dev);
 +	return ret;
 +}
@@ -370,23 +424,33 @@ index 000000000..e846c267d
 +static int stm32f429_fb_probe(struct spi_device *spi)
 +{
 +	struct stm32f429_fb *fb;
++	struct device_node *display;
 +	int ret;
 +
 +	fb = devm_kzalloc(&spi->dev, sizeof(*fb), GFP_KERNEL);
 +	if (!fb)
 +		return -ENOMEM;
 +
++	/* Validate DT before touching the panel or the LTDC. */
++	ret = stm32f429_fb_parse_dt(&spi->dev, fb, &display);
++	if (ret)
++		return ret;
++
 +	fb->panel_reset = devm_gpiod_get_optional(&spi->dev, "reset",
 +						       GPIOD_OUT_HIGH);
-+	if (IS_ERR(fb->panel_reset))
-+		return dev_err_probe(&spi->dev, PTR_ERR(fb->panel_reset),
-+				     "Failed to get gpio reset\n");
++	if (IS_ERR(fb->panel_reset)) {
++		ret = dev_err_probe(&spi->dev, PTR_ERR(fb->panel_reset),
++				    "Failed to get gpio reset\n");
++		goto out_put_node;
++	}
 +
 +	fb->dc_gpio = devm_gpiod_get_optional(&spi->dev, "dc",
 +						  GPIOD_OUT_LOW);
-+	if (IS_ERR(fb->dc_gpio))
-+		return dev_err_probe(&spi->dev, PTR_ERR(fb->dc_gpio),
-+				     "Failed to get gpio dc\n");
++	if (IS_ERR(fb->dc_gpio)) {
++		ret = dev_err_probe(&spi->dev, PTR_ERR(fb->dc_gpio),
++				    "Failed to get gpio dc\n");
++		goto out_put_node;
++	}
 +
 +	/* ILI9341 RESX: logical 1 asserts the active-low hardware reset. */
 +	gpiod_set_value(fb->panel_reset, 1);
@@ -395,17 +459,24 @@ index 000000000..e846c267d
 +	gpiod_set_value(fb->panel_reset, 0);
 +	msleep(20);
 +
-+	ret = ili9341_init(spi, fb->dc_gpio);
-+	if (ret)
-+		return dev_err_probe(&spi->dev, ret, "ILI9341 setup failed\n");
++	ret = ili9341_init(spi, fb->dc_gpio, fb->width, fb->height);
++	if (ret) {
++		dev_err_probe(&spi->dev, ret, "ILI9341 setup failed\n");
++		goto out_put_node;
++	}
 +
-+	ret = stm32f429_ltdc_init(spi, fb);
-+	if (ret)
-+		return dev_err_probe(&spi->dev, ret, "LTDC setup failed\n");
++	ret = stm32f429_ltdc_init(spi, fb, display);
++	if (ret) {
++		dev_err_probe(&spi->dev, ret, "LTDC setup failed\n");
++		goto out_put_node;
++	}
 +
 +	spi_set_drvdata(spi, fb);
-+	dev_info(&spi->dev, "ILI9341/LTDC initialized for simplefb\n");
-+	return 0;
++	dev_info(&spi->dev, "ILI9341/LTDC from DT: %ux%u, stride %u, %pR\n",
++		 fb->width, fb->height, fb->stride, &fb->memory);
++out_put_node:
++	of_node_put(display);
++	return ret;
 +}
 +
 +static void stm32f429_fb_remove(struct spi_device *spi)
